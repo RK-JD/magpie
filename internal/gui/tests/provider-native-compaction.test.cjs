@@ -25,6 +25,7 @@ const base = {
   key: { set: true, masked: "sk-…1234" }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "", searches: false, unredacted: false, passUserAgent: true,
 };
 const relay = { ...base, id: "relay", name: "Responses Relay", responses: "https://relay.example.com/v1", carriesCompaction: true };
+const remote = { ...relay, id: "office", name: "Office Relay", preset: "remote-magpie", codexAsSent: true };
 const chat = { ...base, id: "chatonly", name: "Chat Relay", chat: "https://chat.example.com/v1" };
 const account = (id, name, agent, extra) => ({
   id, name, icon: agent + "-color", chat: "", responses: "", anthropic: "", catalog: "",
@@ -36,7 +37,7 @@ const codex = account("codex", "Codex", "codex", { responses: "https://chatgpt.c
 const claude = account("claude", "Claude Code", "claude", { anthropic: "https://api.anthropic.com" });
 
 function serve(lang, posts) {
-  const providers = { providers: [relay, chat, codex, claude], presets: [], excluded: [], gateway: { running: true, window: true } };
+  const providers = { providers: [relay, remote, chat, codex, claude], presets: [{ id: "remote-magpie", name: "Remote magpie", endpoint: "https://office.example.com/v1" }], excluded: [], gateway: { running: true, window: true } };
   const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
   return async (route) => {
     const url = new URL(route.request().url());
@@ -58,6 +59,7 @@ function serve(lang, posts) {
 }
 
 const strings = [
+  "Forward Codex requests as sent", "Keep the Responses Lite format and headers. Enable only if the provider accepts them.",
   "Compaction", "Codex compacts on this provider",
   "Codex's compaction is asked of this provider as Codex sent it, and the summary it seals goes back to Codex unchanged. Off, magpie writes the summary. A conversation compacted this way continues only on this provider and account: another is refused with an error, never sent without the context.",
 ];
@@ -67,6 +69,7 @@ const words = {
   "zh-TW": { tick: "Codex 在此服務商上原生壓縮", save: "儲存" },
   ja: { tick: "Codex のコンパクションをこのプロバイダーで行う", save: "保存" },
   de: { tick: "Codex kompaktiert bei diesem Anbieter", save: "Speichern" },
+  ko: { tick: "Codex 컴팩션을 이 provider에서 처리", save: "저장" },
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -97,6 +100,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       };
       const row = (page) => page.locator(".editor label.tick", { hasText: w.tick });
       const box = (page) => row(page).locator("input");
+      const forward = async (page) => page.getByRole("checkbox", { name: await page.evaluate(() => t("Forward Codex requests as sent")) });
       const save = async (page, posts) => {
         const n = posts.length;
         await page.locator(".editor .bar").getByRole("button", { name: w.save, exact: true }).click();
@@ -108,6 +112,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const { page, errors, posts } = await open(t, "Responses Relay");
         assert.equal(await row(page).isVisible(), true);
         assert.equal(await box(page).isChecked(), false, "opens off");
+        const asSent = await forward(page);
+        assert.equal(await asSent.isChecked(), false);
+        await asSent.check();
+        assert.equal(await box(page).isChecked(), false, "forwarding is independent of native compaction");
         await box(page).scrollIntoViewIfNeeded();
         const r = await row(page).boundingBox();
         assert.ok(r.width > 60 && r.x + r.width <= width, `the row fits: ${JSON.stringify(r)}`);
@@ -120,6 +128,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(saved.action, "save");
         assert.equal(saved.body.id, "relay");
         assert.equal(saved.body.nativeCompaction, true);
+        assert.equal(saved.body.codexAsSent, true);
         if (lang !== "en") {
           const missing = await page.evaluate(([l, ks]) => ks.filter((k) => !I18N[l][k]), [lang, strings]);
           assert.deepEqual(missing, [], `every string has its ${lang}`);
@@ -127,8 +136,28 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, []);
       });
 
+      test(`${engine} ${lang} ${width}: a Remote magpie relay can turn off Codex forwarding set by the CLI`, async (t) => {
+        const { page, errors, posts } = await open(t, "Office Relay");
+        const asSent = await forward(page);
+        assert.equal(await asSent.isChecked(), true);
+        await asSent.uncheck();
+        const saved = await save(page, posts);
+        assert.equal(saved.body.codexAsSent, false);
+        assert.deepEqual(errors, []);
+      });
+
+      test(`${engine} ${lang} ${width}: editing compaction leaves a concurrent CLI change to Codex forwarding alone`, async (t) => {
+        const { page, errors, posts } = await open(t, "Office Relay");
+        await box(page).check();
+        const saved = await save(page, posts);
+        assert.equal(saved.body.nativeCompaction, true);
+        assert.equal(Object.hasOwn(saved.body, "codexAsSent"), false);
+        assert.deepEqual(errors, []);
+      });
+
       test(`${engine} ${lang} ${width}: a ChatGPT account saved compacting natively opens ticked, and is saved off`, async (t) => {
         const { page, errors, posts } = await open(t, "Codex");
+        assert.equal(await (await forward(page)).count(), 0);
         assert.equal(await box(page).isChecked(), true);
         await box(page).scrollIntoViewIfNeeded();
         await box(page).uncheck();
@@ -142,6 +171,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         for (const name of ["Chat Relay", "Claude Code"]) {
           const { page, errors, posts } = await open(t, name);
           assert.equal(await row(page).isVisible(), false, name);
+          assert.equal(await (await forward(page)).count(), 0, name);
           if (name === "Chat Relay") {
             const saved = await save(page, posts);
             assert.notEqual(saved.body.nativeCompaction, true, "never posted on");

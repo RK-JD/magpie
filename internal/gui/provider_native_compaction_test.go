@@ -68,3 +68,52 @@ func TestProviderSaveNativeCompaction(t *testing.T) {
 		t.Errorf("the Responses relay isn't said to carry it: %s", w.Body)
 	}
 }
+
+func TestProviderSaveCodexAsSent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	mux := http.NewServeMux()
+	providerRoutes(mux, nil)
+	save := func(body string, want bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("save: %d %s", w.Code, w.Body)
+		}
+		p, err := provider.Find("relay")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.CodexAsSent != want {
+			t.Errorf("saved CodexAsSent = %t, want %t", p.CodexAsSent, want)
+		}
+	}
+	save(`{"id":"relay","name":"Relay","key":"sk-r","responses":"http://127.0.0.1:1/v1","icon":"generic","new":true,"codexAsSent":true}`, true)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/providers", nil))
+	var got struct {
+		Providers []struct {
+			ID          string `json:"id"`
+			CodexAsSent bool   `json:"codexAsSent"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range got.Providers {
+		if p.ID == "relay" {
+			found = p.CodexAsSent
+		}
+	}
+	if !found {
+		t.Error("the editor didn't receive the saved codexAsSent setting")
+	}
+	const edit = `{"id":"relay","from":"relay","name":"Renamed","responses":"http://127.0.0.1:1/v1"`
+	save(edit+`}`, true)
+	save(edit+`,"codexAsSent":false}`, false)
+	save(edit+`,"codexAsSent":true}`, true)
+}
